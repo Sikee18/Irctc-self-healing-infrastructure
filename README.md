@@ -1,281 +1,140 @@
-# Course Recommender Pipeline
+# IRCTC Self-Healing Infrastructure
 
-A **universal two-stage ML pipeline** that recommends the top-10 most similar course reviews for any given input — whether it's a structured CSV file or an arbitrary text string. Built with TF-IDF + Logistic Regression and validated at **100% classifier accuracy** and **100% course match rate @ 10**.
+An automated, closed-loop **Self-Healing Infrastructure** designed for high-traffic web applications, modeled after the high-concurrency challenges of the IRCTC ticketing portal. 
 
----
-
-## Table of Contents
-- [Project Overview](#project-overview)
-- [Architecture](#architecture)
-- [Dataset Structure](#dataset-structure)
-- [Setup & Installation](#setup--installation)
-- [How to Run](#how-to-run)
-  - [Default Run (test.csv → submission.csv)](#1-default-run-testcsv--submissioncsv)
-  - [Arbitrary CSV File](#2-arbitrary-csv-file-any-column-names)
-  - [Single Text Query](#3-single-text-query)
-  - [Interactive Shell](#4-interactive-shell)
-  - [Skip Validation](#5-skip-validation-fast-mode)
-- [Accuracy & Validation Results](#accuracy--validation-results)
-- [Column Auto-Detection](#column-auto-detection)
-- [Output Format](#output-format)
-- [File Structure](#file-structure)
+By integrating real-time Prometheus monitoring, Grafana visualization, Locust load testing, and an intelligent Python-based healing daemon, this system detects high error rates under heavy load and automatically recovers the application without manual intervention.
 
 ---
 
-## Project Overview
+## 📌 Project Overview
 
-This pipeline takes course reviews as input and recommends the **top-10 most similar training reviews** for each test review. It solves the problem as a two-stage retrieval system:
-
-1. **Stage 1 – Course Classification**: Predicts which course a given review belongs to using TF-IDF + Logistic Regression.
-2. **Stage 2 – Intra-Course Retrieval**: Within the predicted course's review pool, retrieves the top-10 most similar reviews via cosine similarity on TF-IDF features.
-
-This design keeps retrieval focused and computationally efficient — rather than comparing against 100K+ reviews globally, it only compares within the relevant course subset.
+Online ticketing portals experience massive traffic spikes (e.g., Tatkal hours in India), which can lead to high resource utilization, memory leaks, or application crashes. This project implements a **self-healing loop** that:
+1. **Generates Synthetic Load**: Locust simulates thousands of users performing login and registration actions.
+2. **Collects Health Metrics**: Prometheus scrapes endpoints to monitor active requests, errors, and logins.
+3. **Visualizes System State**: Grafana displays real-time statistics (error rates, request speeds, failure counts).
+4. **Performs Autonomous Healing**: A Python script (`healingscript.py`) continuously polls Prometheus metrics. If the HTTP error rate (4xx/5xx status codes) exceeds **30%**, the daemon automatically restarts the underlying Flask web server, restoring system health.
 
 ---
 
-## Architecture
+## 🏗️ Architecture
 
 ```
-Input Review Text
-       │
-       ▼
-┌─────────────────────┐
-│  Text Normalization  │  ← Masks "[COURSE]" placeholders
-└─────────────────────┘
-       │
-       ▼
-┌──────────────────────────┐
-│  Stage 1: TF-IDF + LR   │  ← Predicts course label
-│  Classifier              │
-└──────────────────────────┘
-       │
-       │  predicted course
-       ▼
-┌──────────────────────────┐
-│  Stage 2: Intra-Course   │  ← TF-IDF cosine similarity
-│  TF-IDF Retrieval        │     within course subset
-└──────────────────────────┘
-       │
-       ▼
-  Top-10 Recommended Review Indices
+                       ┌─────────────────────────┐
+                       │   Locust Load Generator │
+                       └────────────┬────────────┘
+                                    │ (Simulated Traffic)
+                                    ▼
+                       ┌─────────────────────────┐
+                       │    Flask Web Application│
+                       └────────────┬────────────┘
+                                    │ (Metrics Endpoint)
+                                    ▼
+                       ┌─────────────────────────┐
+                       │    Prometheus Server    │◄─────────────────┐
+                       └────────────┬────────────┘                  │
+                                    │                               │
+            ┌───────────────────────┴───────────────────────┐       │
+            ▼                                               ▼       │ (PromQL Query)
+┌───────────────────────┐                       ┌───────────────────┴───┐
+│   Grafana Dashboard   │                       │  healingscript.py     │
+│   (Visualization)     │                       │  (Self-Healing Loop)  │
+└───────────────────────┘                       └───────────┬───────────┘
+                                                            │
+                                                            │ (Auto-Restart Process)
+                                                            ▼
+                                                ┌───────────────────────┐
+                                                │  Flask Application    │
+                                                │  (Recovered State)    │
+                                                └───────────────────────┘
 ```
 
 ---
 
-## Dataset Structure
+## 🛠️ System Components
 
-Place these files inside the `data/` directory:
+### 1. Flask Web Application (`shopping.py`)
+The web application simulates an IRCTC booking service. It exposes endpoints for:
+- `/login` (Tracked via `login_requests_total` and `login_failures_total`)
+- `/register` (Tracked via `registration_requests_total`)
+- `/metrics` (Exposes Prometheus-readable metrics)
 
-```
-data/
-├── train.csv              # Training reviews with columns: Index, Course, Reviews
-├── test.csv               # Test reviews with columns: Index, Reviews
-└── sample_submission.csv  # Format reference: Index, Index_list
-```
+### 2. Prometheus Monitoring
+Prometheus is configured to scrape the Flask application. It tracks critical counters to evaluate application health:
+- `login_requests_total`: Cumulative count of login attempts.
+- `registration_requests_total`: Cumulative count of user registrations.
+- `login_failures_total`: Count of failed logins, indicating potential authentication system issues or database slowdowns.
 
-### Column Requirements
+![Prometheus Dashboard](images/prometheus_dashboard.png)
 
-| File | Required Columns |
-|------|-----------------|
-| `train.csv` | `Index`, `Course`, `Reviews` |
-| `test.csv` | Any — auto-detected (see [Column Auto-Detection](#column-auto-detection)) |
+### 3. Locust Load Testing
+Locust simulates realistic user workflows under stress, sending concurrent POST requests to the login and registration endpoints.
+- **Mock User Behavior**: Simulates logins and registrations at scale.
+- **Performance Evaluation**: Provides metrics such as Requests Per Second (RPS), percentile response times, and failure rates to validate system stability under heavy load.
+
+![Locust Load Test](images/locust_load_test.png)
+
+### 4. Grafana Visualization Dashboard
+Grafana provides a real-time visual control room displaying:
+- **Active Traffic**: Rate of login and registration requests per second.
+- **Failures**: Red-highlighted count of failed logins and error rates.
+- **System Stability**: Current error percentage over time.
+
+![Grafana Dashboard](images/grafana_dashboard.png)
 
 ---
 
-## Setup & Installation
+## ⚡ Self-Healing Daemon (`healingscript.py`)
+
+The self-healing script acts as a closed-loop controller that monitors the application's overall error rate.
+
+### How it Works
+1. **Query Prometheus**: Every 10 seconds, it sends a PromQL query to the Prometheus API to calculate the percentage of HTTP error responses (4xx and 5xx) over a sliding 5-minute window:
+   ```promql
+   100 * sum(rate(http_requests_total{status=~"[45].."}[5m])) / sum(rate(http_requests_total[5m]))
+   ```
+2. **Threshold Evaluation**: If the calculated error rate exceeds **30%**, it identifies a system malfunction.
+3. **Execution of Recovery**: It prints a recovery log and executes a subprocess to restart the Flask application:
+   ```python
+   subprocess.Popen(["python", "shopping.py"])
+   ```
+4. **Cool-off Period**: It sleeps for 10 seconds to allow the web server to fully boot up and start serving requests before evaluating the metrics again, preventing rapid boot-looping.
+
+---
+
+## 🚀 How to Run the Infrastructure
 
 ### Prerequisites
-- Python 3.8+
-- pip
+- Python 3.x
+- Prometheus installed and running locally
+- Grafana installed and configured with Prometheus as a Data Source
 
-### Install Dependencies
-
+### 1. Install Python Dependencies
 ```bash
-pip install pandas numpy scikit-learn
+pip install requests locust flask prometheus_client
 ```
 
-No additional dependencies are needed beyond the standard ML stack.
+### 2. Start the Components
+1. **Run the Flask App**:
+   ```bash
+   python shopping.py
+   ```
+2. **Start Prometheus**:
+   Ensure your `prometheus.yml` contains a target pointing to the Flask app (usually `localhost:5000` or the port configured).
+3. **Start Locust**:
+   ```bash
+   locust -f locustfile.py
+   ```
+   Open `http://localhost:8089` to start the load test.
+4. **Launch the Self-Healing Daemon**:
+   ```bash
+   python healingscript.py
+   ```
 
----
-
-## How to Run
-
-### 1. Default Run (`test.csv` → `submission.csv`)
-
-Runs the full pipeline: offline validation on `train.csv`, then batch inference on `data/test.csv`, and saves output to `submission.csv`.
-
-```bash
-python recommender_pipeline.py
+When the load test forces the web application's error rate above 30%, you will see the recovery sequence trigger in the healing daemon console:
+```text
+Error Rate = 8.21%
+Error Rate = 15.42%
+Error Rate = 34.12%
+ERROR RATE TOO HIGH!
+Restarting Flask App...
 ```
-
-**What happens:**
-1. Loads `data/train.csv` and `data/test.csv`
-2. Runs 90/10 stratified offline validation and logs accuracy
-3. Trains the full classifier on 100% of training data
-4. Generates `submission.csv` in the project root
-
----
-
-### 2. Arbitrary CSV File (Any Column Names)
-
-Pass any CSV file — the pipeline auto-detects index and review text columns regardless of naming.
-
-```bash
-python recommender_pipeline.py \
-  --test_path path/to/your_file.csv \
-  --output_path path/to/output.csv \
-  --skip_validation
-```
-
-**Example with a custom file that has columns `row_id`, `user_comment`:**
-
-```bash
-python recommender_pipeline.py \
-  --test_path data/custom_test_sample.csv \
-  --output_path data/custom_submission.csv \
-  --skip_validation
-```
-
-The pipeline will log which columns it detected:
-```
-INFO - Detected columns: Index Column='row_id', Review Column='user_comment'
-```
-
----
-
-### 3. Single Text Query
-
-Predict recommendations for any raw review text on the command line.
-
-```bash
-python recommender_pipeline.py --text "Great course covering deep learning and neural networks"
-```
-
-**Output:**
-```
-INFO - Predicted Course: 'Deep Learning Fundamentals'
-INFO - Top 10 Recommended Items:
-INFO -   1. [Idx: 32578] Course: 'Deep Learning Fundamentals' | Similarity: 0.8432
-INFO -      Snippet: This was an excellent introduction to neural network architectures...
-...
-```
-
----
-
-### 4. Interactive Shell
-
-Launch a live interactive terminal session to type reviews and get recommendations in real time.
-
-```bash
-python recommender_pipeline.py --interactive
-```
-
-**Usage:**
-```
-=== INTERACTIVE RECOMMENDER SHELL ===
-Type a review (or 'exit' to quit):
-
-Review > I learned a lot about Python and data analysis
-Predicted Course: [Python for Data Science]
-Top 10 Recommendations:
- - Item #12345 (Sim: 0.7821): This Python course was incredibly practical...
- - Item #67890 (Sim: 0.7543): Great hands-on exercises for data analysis...
-...
-------------------------------------------------------------
-Review > exit
-Exiting interactive mode.
-```
-
----
-
-### 5. Skip Validation (Fast Mode)
-
-Add `--skip_validation` to any batch command to skip the 90/10 offline validation step and go straight to inference. This saves ~2 minutes of compute.
-
-```bash
-python recommender_pipeline.py --test_path data/test.csv --skip_validation
-```
-
----
-
-### All CLI Arguments
-
-| Argument | Default | Description |
-|---|---|---|
-| `--train_path` | `data/train.csv` | Path to training CSV |
-| `--test_path` | `data/test.csv` | Path to any test CSV |
-| `--output_path` | `submission.csv` | Path for output predictions |
-| `--text` | `None` | Single review text to predict on |
-| `--interactive` | `False` | Launch interactive prediction shell |
-| `--skip_validation` | `False` | Skip offline validation for faster inference |
-
----
-
-## Accuracy & Validation Results
-
-Evaluated on a **10% stratified holdout** of `train.csv` (10,978 samples):
-
-| Metric | Score | Description |
-|---|---|---|
-| **Stage 1: Classifier Accuracy** | **100.00%** | Course correctly predicted from masked review text |
-| **Stage 2: Course Match Rate @ 10** | **100.00%** | All 10 retrieved recommendations belong to the correct course |
-
-**Validation methodology:**
-- 90% of `train.csv` used for training, 10% held out for validation
-- Course names are masked in validation reviews to simulate real test conditions
-- Stage 2 evaluated by checking how many of the top-10 retrieved reviews match the true course label
-
----
-
-## Column Auto-Detection
-
-The pipeline automatically detects index and review columns from any CSV file using a 3-tier strategy:
-
-### Index Column Detection
-Looks for columns named (case-insensitive): `index`, `id`, `row_id`, `sample_id`, `uuid`, `item_id`  
-→ If none found, auto-generates a sequential `Index` column.
-
-### Review Text Column Detection
-1. **Priority 1 – Keyword substring match** in column name: `review`, `text`, `comment`, `content`, `body`, `sentence`, `input`, `feedback`, `description`
-2. **Priority 2 – First string/object dtype column** (excluding the index column)
-3. **Priority 3 – First remaining non-index column**
-
----
-
-## Output Format
-
-The output CSV contains exactly two columns:
-
-| Column | Type | Description |
-|---|---|---|
-| `Index` | int | Test review index |
-| `Index_list` | str | Python list of 10 recommended train indices |
-
-**Example row:**
-```csv
-Index,Index_list
-101,"[88666, 73467, 17132, 100204, 47746, 23134, 79298, 22040, 20516, 43195]"
-```
-
----
-
-## File Structure
-
-```
-.
-├── recommender_pipeline.py    # Main pipeline (training, inference, CLI)
-├── data/
-│   ├── train.csv              # Training data (Index, Course, Reviews)
-│   ├── test.csv               # Test data (Index, Reviews)
-│   └── sample_submission.csv  # Submission format reference
-└── submission.csv             # Generated output (after running pipeline)
-```
-
----
-
-## Key Design Decisions
-
-- **Text Normalization**: Course names and generic references ("this course", "the program") are replaced with `[COURSE]` tokens to prevent the retrieval from trivially matching on course name strings rather than semantic content.
-- **Intra-Course Retrieval**: Restricting similarity search to within-course subsets dramatically reduces compute cost and improves precision — the classifier acts as an efficient first-stage filter.
-- **Global Fallback**: If the predicted course has no training examples (e.g., unseen course in a new dataset), retrieval falls back to the full training corpus.
-- **Universal Column Mapping**: Multi-tier column auto-detection ensures the pipeline works on any CSV schema without manual configuration.
